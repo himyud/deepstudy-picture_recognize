@@ -221,3 +221,28 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ===== 数据集 =====
+/data/
+
+# 图片兜底（防止数据集被移动后漏提交）
+*.jpg
+*.jpeg
+*.png
+*.bmp
+*.tif
+*.tiff
+*.webp
+
+# 模型权重和训练输出
+*.pt
+*.pth
+*.onnx
+*.h5
+*.ckpt
+*.safetensors
+checkpoints/
+runs/
+outputs/
+wandb/
+mlruns/
