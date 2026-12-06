@@ -246,3 +246,6 @@ runs/
 outputs/
 wandb/
 mlruns/
+
+#图片缓存
+cache/
