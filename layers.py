@@ -59,7 +59,7 @@ class Conv2D:
         )
         self.cache = (cols, x.shape, H_out, W_out)   #缓存留给反向传播,x.shape用于获取通道,高,宽
 
-        w = self.weight.reshape(self.out_channels, -1)  #(o,c,k,k) -> (o, c*k*k)
+        w = self.weight.reshape(self.out_channels, -1)  #(O,c,k,k) -> (O, c*k*k)
         out = w @ cols
         out = out + self.bias[None, :, None]  
         #在bias形状(o,),[None, :, None]变成（1， o， 1）， 广播到（N， O， L）的前后各加一个长度为1的轴
@@ -67,7 +67,7 @@ class Conv2D:
 
     def backward(self, dout):
         assert self.cache is not None, "backward前必须先forward"
-        cols, input_shape, H_out, W_out = self.cache  #cols:(N,C*K*k,L), input_shape是(N,C,H,W)
+        cols, input_shape, H_out, W_out = self.cache  #cols:(N,C*K*K,L), input_shape是(N,C,H,W)
         N, C, H, W = input_shape
         K = self.kernel_size
         S = self.stride
@@ -75,14 +75,14 @@ class Conv2D:
 
         dout_flat = dout.reshape(N, self.out_channels, -1)  #dout是(N,O,H_out,W_out),压成(N,O,L)
 
-        db = dout_flat.sum(axis=(0, 2))  #偏置的梯度，对b[o]求导:把所有n和1的dout加起来。形状是(0,)
+        db = dout_flat.sum(axis=(0, 2))  #偏置的梯度，对b[o]求导:把所有n和l的dout加起来。形状是(O,)  out_channels
 
-        w = self.weight.reshape(self.out_channels, -1)  #类似forward里面的压平顺序压成(o, C*k*k)
+        w = self.weight.reshape(self.out_channels, -1)  #类似forward里面的压平顺序压成(O, C*k*k)
         dw = np.tensordot(dout_flat, cols, axes=([0, 2], [0, 2]))  #tensordot把dout_flat的第0轴和第2轴与cols的这两个轴对应相乘后求和
-        #axis用于单个轴， axes用于多个数组的轴之间匹配
-        dw = dw.reshape(self.weight.shape)  #把(o,C*k*k)还原成(o,C,K,K)，和self.weight同形状
+        #axis指定操作的轴， tensordot里axes用于两个数组的轴之间匹配
+        dw = dw.reshape(self.weight.shape)  #把(O,C*k*k)还原成(O,C,K,K)，和self.weight同形状
 
-        dcols = w.T @ dout_flat #w.t是(c*K*K, o),dout_flat是(N,O,L)，会被广播成(N,C*K*K,L)
+        dcols = w.T @ dout_flat #w.t是(c*K*K, O),dout_flat是(N,O,L)，会被广播成(N,C*K*K,L)
         dcols = dcols.reshape(N, C, K, K, H_out, W_out) #(C*K*K) -> (C,K,K)
 
         dx_padded = np.zeros((N, C, H + 2 * P, W + 2 * P), dtype=dout.dtype)  #0初始化一个和"补边后同形状"的数组
@@ -93,10 +93,10 @@ class Conv2D:
                     :,
                     kh:kh + H_out * S:S,
                     kw:kw + W_out * S:S,
-                ] += dcols[:, :, kh, kw, :, :]   #积累梯度变化
+                ] += dcols[:, :, kh, kw, :, :]   #累加梯度变化
 
         if P > 0:   
-            dx = dx_padded[:, :, P:P + H, P:P + W]    #我不记得怎么通过padding来判断有没有补边了,讲讲呗
+            dx = dx_padded[:, :, P:P + H, P:P + W]    #P>0时形状是(N, C, H+2P, W+2P),最外面一圈是补的0，所以计算梯度时不全部读取
         else:
             dx = dx_padded
 
@@ -112,7 +112,7 @@ class ReLU:
         return np.maximum(x, 0)   #返回最大值
 
     def backward(self, dout):
-        return dout * self.mask   #ReLU的导数是>0时是1， <0为0
+        return dout * self.mask   #ReLU的导数是>0时是1， <=0为0
 
 class MaxPool2D:
     def __init__(self, kernel_size=2, stride=None):  #默认2*2池化
@@ -140,7 +140,7 @@ class MaxPool2D:
                     kw:kw + W_out * S:S,
                 ]
 
-        windows = windows.reshape(N, C, K * K, H_out * W_out)  #把k,k合并成k*k,下一个轴同理
+        windows = windows.reshape(N, C, K * K, H_out * W_out)  #把k,k合并成k*k,(H_out,W_out)合并成L
         self.argmax = windows.argmax(axis=2)   #找k*k里的最大值的下标
         self.input_shape = x.shape  #反向传播时用来还原dx的形状
 
@@ -150,7 +150,7 @@ class MaxPool2D:
         return out.reshape(N, C, H_out, W_out)
 
     def backward(self, dout):
-        N, C, H, W = self.input_shape  #保存原始数据
+        N, C, H, W = self.input_shape  #取出原始数据
         K = self.kernel_size
         S = self.stride
 
@@ -161,7 +161,7 @@ class MaxPool2D:
         dwins = np.zeros((N, C, K * K, H_out * W_out), dtype=dout.dtype)  #窗口内的梯度,
 
         for k in range(K * K):
-            dwins[:, :, k, :] = dout_flat * (self.argmax == k)  #记录最大值
+            dwins[:, :, k, :] = dout_flat * (self.argmax == k)  #保留上游梯度
 
         dwins = dwins.reshape(N, C, K, K, H_out, W_out) #变成和windows一致，方便反向传播
 
@@ -214,12 +214,134 @@ def numeric_grad(f, param, eps=1e-3):
     for idx in np.ndindex(param.shape):  #按照c顺序生成所有下标元组
         old = param[idx]
         param[idx] = old + eps
-        f_plus = f()
+        f_plus = f()   #f()定义在augment.py里，用于计算当前参数下的损失值
         param[idx] = old - eps
         f_minus = f()
         param[idx] = old
         grad[idx] = (f_plus - f_minus) / (2 * eps)  #中心差分计算导数
     return grad
+
+class Flatten:
+    #仅用于(N,C,H,W) <-> (N,C*H*W)
+    def __init__(self):
+        self.input_shape = None
+
+    def forward(self, x):
+        self.input_shape = x.shape #前向传播时用于记住原始形状
+        return x.reshape(x.shape[0], -1)  #第一维不动，后面所有维度相乘
+
+    def backward(self, dout):
+        return dout.reshape(self.input_shape)
+
+class Linear:
+    def __init__(self, in_features, out_features, rng=None):
+        self.in_features = in_features     #输入特征数
+        self.out_features = out_features   #输出类别数
+
+        if rng is None:
+            rng = np.random.default_rng()
+
+        std = np.sqrt(2.0 / in_features)         #He初始化
+        self.weight = rng.normal(       
+            0.0,
+            std,                         
+            size=(in_features, out_features)     
+        ).astype(np.float32)
+        self.bias = np.zeros(out_features, dtype=np.float32)
+        self.cache = None               
+
+    def forward(self, x):
+        self.cache = x     #x是(N,in),weight是(in,out)
+        return x @ self.weight + self.bias
+
+    def backward(self, dout):
+        assert self.cache is not None, "backward 前必须先 forward"
+        x = self.cache
+        dx = dout @ self.weight.T   #(N, out) @ (out, in) -> (N,in)
+        dw = x.T @ dout             #(in,N) @ (N,out) -> (in,out)
+        db = dout.sum(axis=0)       #对batch求和 -> (out,)
+        return dx, dw, db
+
+class SoftmaxCrossEntropy:   
+    #交叉熵损失L = 
+    def __init__(self):
+        self.probs = None
+        self.labels = None
+
+    def forward(self, logits, labels):  #logits:最后一层的原始输出 (N,C),C是类别数, labels是(N,)的整数类别标签
+        shifted = logits - logits.max(axis=1, keepdims=True)  #减去每行的最大值,防止出现inf,让最大logit变成0，k参数用于让最大值保持(N,1)形状
+        exp = np.exp(shifted)   #逐元素指数,e的shifted的次方
+        probs = exp / exp.sum(axis=1, keepdims=True)  #每行除以该行的和，得到概率
+
+        n = logits.shape[0]  #这里取出的是batch的样本个数
+        loss = -np.log(probs[np.arange(n), labels] + 1e-12).mean()   #取负对数，再对batch求平均,加1e-12处理0  
+        #arange用于生成等距序列，这里是生成0 - n-1,给每一个样本一个行号,用于取真实类别的概率
+        #高级索引是用数组或列表当作下标，276的写法会按照这两个位置去配对，返回长度为n的一维数组，是拷贝,改动不影响原本数组
+
+        self.probs = probs
+        self.labels = labels
+        return loss
+
+    def backward(self):
+        n = self.probs.shape[0]  
+        dlogits = self.probs.copy()   #复制probs
+        dlogits[np.arange(n), self.labels] -= 1.0    #为什么是减1.0,帮我复习一下交叉熵损失
+        dlogits /= n
+        return dlogits
+
+class SmallCNN:
+    def __init__(self, num_classes=7, rng=None):
+        if rng is None:
+            rng = np.random.default_rng()
+
+        self.conv1 = Conv2D(3, 8, 3, padding=1, rng=rng)
+        self.relu1 = ReLU()
+        self.pool1 = MaxPool2D(2)
+
+        self.conv2 = Conv2D(8, 16, 3, padding=1, rng=rng)
+        self.relu2 = ReLU()
+        self.pool2 = MaxPool2D(2)
+
+        self.flatten = Flatten()
+        self.fc = Linear(16 * 48 * 36, num_classes, rng=rng)
+
+    def forward(self, x):
+        x = self.conv1.forward(x)
+        x = self.relu1.forward(x)
+        x = self.pool1.forward(x)
+        x = self.conv2.forward(x)
+        x = self.relu2.forward(x)
+        x = self.pool2.forward(x)
+        x = self.flatten.forward(x)
+        return self.fc.forward(x)
+
+    def backward(self, dout):
+        dx, dw_fc, db_fc = self.fc.backward(dout)
+        dx = self.flatten.backward(dx)
+
+        dx = self.pool2.backward(dx)
+        dx = self.relu2.backward(dx)
+        dx, dw_conv2, db_conv2 = self.conv2.backward(dx)
+
+        dx = self.pool1.backward(dx)
+        dx = self.relu1.backward(dx)
+        dx, dw_conv1, db_conv1 = self.conv1.backward(dx)
+
+        return {
+            "conv1_w" : dw_conv1,
+            "conv1_b": db_conv1,
+            "conv2_w": dw_conv2,
+            "conv2_b": db_conv2,
+            "fc_w": dw_fc,
+            "fc_b": db_fc,
+        }        
+
+    def parameters(self):
+        return {
+            "conv1_w": self.conv1.weight, "conv1_b":self.conv1.bias,
+            "conv2_w": self.conv2.weight, "conv2_b":self.conv2.bias,
+            "fc_w": self.fc.weight, "fc_b": self.fc.bias,
+        }
 
 if __name__ == "__main__":
     from pathlib import Path
@@ -306,3 +428,36 @@ if __name__ == "__main__":
     pool = MaxPool2D(2)
     pa = pool.forward(a)
     print("pool backward:", pool.backward(np.ones_like(pa)).shape)
+
+    # 小网络前向/反向
+    model = SmallCNN(num_classes=7, rng=np.random.default_rng(4))
+    logits = model.forward(x)
+    print("logits:", logits.shape)
+
+    loss_fn = SoftmaxCrossEntropy()
+    loss = loss_fn.forward(logits, labels)
+    print("loss:", float(loss))
+
+    dlogits = loss_fn.backward()
+    grads = model.backward(dlogits)
+
+    for name, param in model.parameters().items():
+        print(name, param.shape, "grad", grads[name].shape)
+
+    # Linear 数值梯度检查
+    rng = np.random.default_rng(5)
+    lin = Linear(5, 3, rng=rng)
+    xl = rng.normal(size=(4, 5)).astype(np.float32)
+    outl = lin.forward(xl)
+    doutl = rng.normal(size=outl.shape).astype(np.float32)
+
+    dxl, dwl, dbl = lin.backward(doutl)
+
+    def loss_l():
+        return float(np.sum(lin.forward(xl) * doutl))
+
+    print("linear dx:", np.allclose(dxl, numeric_grad(loss_l, xl), atol=1e-2, rtol=1e-2))
+    print("linear dw:", np.allclose(dwl, numeric_grad(loss_l, lin.weight), atol=1e-2, rtol=1e-2))
+    print("linear db:", np.allclose(dbl, numeric_grad(loss_l, lin.bias), atol=1e-2, rtol=1e-2))
+
+
