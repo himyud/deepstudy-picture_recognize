@@ -150,7 +150,7 @@ class MaxPool2D:
         return out.reshape(N, C, H_out, W_out)
 
     def backward(self, dout):
-        N, C, H, W = self.input_shape  #取出原始数据
+        N, C, H, W = self.input_shape  #取出forward保存的输入形状
         K = self.kernel_size
         S = self.stride
 
@@ -214,7 +214,7 @@ def numeric_grad(f, param, eps=1e-3):
     for idx in np.ndindex(param.shape):  #按照c顺序生成所有下标元组
         old = param[idx]
         param[idx] = old + eps
-        f_plus = f()   #f()定义在augment.py里，用于计算当前参数下的损失值
+        f_plus = f()   #f是传入的闭包，返回当前参数下的标量损失
         param[idx] = old - eps
         f_minus = f()
         param[idx] = old
@@ -236,7 +236,7 @@ class Flatten:
 class Linear:
     def __init__(self, in_features, out_features, rng=None):
         self.in_features = in_features     #输入特征数
-        self.out_features = out_features   #输出类别数
+        self.out_features = out_features   #输出特征数
 
         if rng is None:
             rng = np.random.default_rng()
@@ -263,13 +263,13 @@ class Linear:
         return dx, dw, db
 
 class SoftmaxCrossEntropy:   
-    #交叉熵损失L = 
+    #交叉熵损失L = -log p_y = -z_y + log(Σ_j exp(z_j))
     def __init__(self):
         self.probs = None
         self.labels = None
 
     def forward(self, logits, labels):  #logits:最后一层的原始输出 (N,C),C是类别数, labels是(N,)的整数类别标签
-        shifted = logits - logits.max(axis=1, keepdims=True)  #减去每行的最大值,防止出现inf,让最大logit变成0，k参数用于让最大值保持(N,1)形状
+        shifted = logits - logits.max(axis=1, keepdims=True)  #减去每行的最大值,防止出现inf,让最大logit变成0，keepdims参数用于让最大值保持(N,1)形状
         exp = np.exp(shifted)   #逐元素指数,e的shifted的次方
         probs = exp / exp.sum(axis=1, keepdims=True)  #每行除以该行的和，得到概率
 
