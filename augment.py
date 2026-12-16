@@ -1,3 +1,4 @@
+from PIL import Image
 import numpy as np
 
 def random_hflip(image, rng, p=0.5):  #uint8数组， 随机数生成器， 翻转概率
@@ -14,6 +15,38 @@ def random_brightness(image, rng, max_delta=0.1):  #第三个参数限制最大�
     out = np.clip(np.round(out), 0, 255) #clip把范围控制好，限制在0-255
     return out.astype(np.uint8)  #转换uint8
 
+def random_shift(image, rng, max_shift=4):
+    #随机平移，用白色填充移出来的边
+    H, W = image.shape[:2]  #shape[:2]是切片,取前两维(H,W)
+    pad = max_shift
+
+    padded = np.pad(
+        image,
+        ((pad, pad), (pad, pad), (0, 0)),
+        mode="constant",
+        constant_values=255,
+    )   #上下左右补pad变成(H+2pad, W+2pad, 3)
+
+    top = int(rng.integers(0, 2 * pad + 1))
+    left = int(rng.integers(0, 2 * pad + 1))  #在其中取值以实现平移
+
+    return padded[top:top + H, left:left + W]  #剪裁回到H*W,返回的是paded的视图
+
+def random_rotation(image, rng, max_angle=5):
+    #随机旋转,正负都有，均匀选取，空白处填白色
+    angle = float(rng.uniform(-max_angle, max_angle))
+    if abs(angle) < 1e-3:    #角度几乎为0时不用转PIL,
+        return image
+
+    pil = Image.fromarray(image)
+    pil = pil.rotate(
+        angle,
+        resample=Image.BILINEAR,  #双线性插值
+        expand=False,
+        fillcolor=(255, 255, 255),
+    )
+    return np.array(pil, dtype=np.uint8)
+
 def make_transform(funcs, seed=None):  #串联数据增强,funcs是列表/元组,存放函数对象(真神奇), 后者表示不固定种子 
     #把(image， rng) -> image的函数串成image -> image 的transform
     rng = np.random.default_rng(seed)  #创建一个随机数生成器
@@ -28,7 +61,7 @@ def make_transform(funcs, seed=None):  #串联数据增强,funcs是列表/元组
 if __name__ == "__main__" :
     from dataset import TeaDataset
 
-    train_tf = make_transform([random_hflip, random_brightness], seed=0)
+    train_tf = make_transform([random_hflip, random_shift, random_rotation,random_brightness], seed=0)
     ds = TeaDataset("train", transform=train_tf)
 
     original = ds.x[0].copy()  #先存一份原图

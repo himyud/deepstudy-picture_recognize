@@ -7,7 +7,7 @@ matplotlib.use("Agg")   #不弹窗口的后端，必须在import pyplot前面调
 import matplotlib.pyplot as plt
 import numpy as np         
 
-from augment import make_transform, random_brightness, random_hflip
+from augment import (make_transform, random_brightness, random_hflip, random_rotation, random_shift)
 from dataset import TeaDataset, iterate_batches
 from layers import SmallCNN, SoftmaxCrossEntropy
 from normalize import load_norm_stats, normalize_batch
@@ -91,7 +91,7 @@ def collect_predictions(model, ds, mean, std, batch_size=32):  #收集样本的�
     y_true = []
     y_pred = []
 
-    for images, labels in iterate_batches(ds, batch_size=batch_size, shuffle=False):   #shuffle = Flase保证顺序固定
+    for images, labels in iterate_batches(ds, batch_size=batch_size, shuffle=False):   #shuffle = False保证顺序固定
         x = normalize_batch(images, mean, std)
         pred = model.forward(x).argmax(axis=1)   #取每行最大logit作为预测
 
@@ -111,7 +111,7 @@ def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)  #parents 为真时允许创建多级目录
 
     mean, std = load_norm_stats(CACHE_DIR)   #读取训练集的mean和std
-    train_tf = make_transform([random_hflip, random_brightness], seed=0)  #训练集的增强(翻转和亮度)
+    train_tf = make_transform([random_hflip, random_shift, random_rotation, random_brightness], seed=0)  #训练集的增强(翻转,平移，旋转，亮度)
     train_ds = TeaDataset("train", cache_dir=CACHE_DIR, transform=train_tf) 
     val_ds = TeaDataset("val", cache_dir=CACHE_DIR, transform=None)  #验证集
 
