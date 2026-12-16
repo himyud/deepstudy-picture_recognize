@@ -11,15 +11,20 @@ from augment import (make_transform, random_brightness, random_hflip, random_rot
 from dataset import TeaDataset, iterate_batches
 from layers import SmallCNN, SoftmaxCrossEntropy
 from normalize import load_norm_stats, normalize_batch
+from optim import SGD
 
 CACHE_DIR = Path(__file__).resolve().parent / "cache" 
 OUT_DIR = Path(__file__).resolve().parent / "outputs"
 NUM_CLASSES = 7
 BATCH_SIZE = 16
-LR = 0.005
-EPOCHS = 10
+LR = 0.003
+MOMENTUM = 0.9       #动量系数
+WEIGHT_DECAY = 1e-4   #L2正则化系数
+EPOCHS = 15
+LR_DECAY = 0.5    #每次衰减的倍率
+DECAY_EVERY = 5   #每几轮衰减一次
 
-def train_one_epoch(model, loss_fn, ds, mean, std, rng, batch_size, lr):  
+def train_one_epoch(model, loss_fn, ds, mean, std, rng, batch_size, optimizer):  
     #loss_fn 是SoftmaxCrossEntropy对象,包含损失层，算loss缓存probs,ds是数据集对象;mean均值,std标准差，两者均为(3,)
     total_loss = 0.0    #累加器 
     total_correct = 0
@@ -34,9 +39,7 @@ def train_one_epoch(model, loss_fn, ds, mean, std, rng, batch_size, lr):
 
         dlogits = loss_fn.backward()   #损失对logits的梯度，(B,7)
         grads = model.backward(dlogits)  #返回字典，键和model.parameters一一对应
-
-        for name, param in model.parameters().items():
-            param -= lr * grads[name]
+        optimizer.step(grads)
 
         n = len(labels)   #batch样本数
         total_loss += float(loss) * n
@@ -111,7 +114,7 @@ def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)  #parents 为真时允许创建多级目录
 
     mean, std = load_norm_stats(CACHE_DIR)   #读取训练集的mean和std
-    train_tf = make_transform([random_hflip, random_shift, random_rotation, random_brightness], seed=0)  #训练集的增强(翻转,平移，旋转，亮度)
+    train_tf = make_transform([random_hflip, random_brightness], seed=0)  #训练集的增强(翻转，亮度)
     train_ds = TeaDataset("train", cache_dir=CACHE_DIR, transform=train_tf) 
     val_ds = TeaDataset("val", cache_dir=CACHE_DIR, transform=None)  #验证集
 
@@ -123,8 +126,15 @@ def main():
                "val_loss": [], "val_acc": [],}
     best_acc = -1.0     #保证第一轮被保存
 
+    optimizer = SGD(   
+        model.parameters(),
+        lr=LR,
+        momentum=MOMENTUM,
+        weight_decay=WEIGHT_DECAY,
+    )
+
     for epoch in range(1, EPOCHS + 1):
-        train_loss, train_acc = train_one_epoch(model, loss_fn, train_ds, mean, std, rng, BATCH_SIZE, LR)
+        train_loss, train_acc = train_one_epoch(model, loss_fn, train_ds, mean, std, rng, BATCH_SIZE, optimizer)
         val_loss, val_acc = evaluate(model, loss_fn, val_ds, mean, std)
 
         history["train_loss"].append(train_loss)
@@ -133,7 +143,7 @@ def main():
         history["val_acc"].append(val_acc)
 
         print(
-            f"epoch{epoch:02d} | "
+            f"epoch{epoch:02d} | lr {optimizer.lr:.5f} | "
             f"train loss {train_loss:.4f} acc {train_acc:.3f} | "
             f"val loss {val_loss:.4f} acc {val_acc:.3f}"
         )
@@ -150,6 +160,9 @@ def main():
             print(f" -> 保存最佳模型(val acc = {best_acc:.3f})")
 
         np.savez(OUT_DIR / "history.npz", **history)
+
+        if epoch % DECAY_EVERY == 0:
+            optimizer.decay_lr(LR_DECAY)
 
     plot_curves(history, OUT_DIR / "curves.png")   
 
