@@ -176,7 +176,20 @@ class MaxPool2D:
                 ] += dwins[:, :, kh, kw, :, :]  #最大值只出现一次，但+=更通用，所以就这样了
 
         return dx
-    
+
+class GlobalAvgPool2D:
+    def __init__(self):
+        self.input_shape = None
+
+    def forward(self, x):
+        self.input_shape = x.shape   #记住(N,C,H,W)
+        return x.mean(axis=(2, 3))   #对H和W轴求平均,该通道变成一个轴
+
+    def backward(self, dout):
+        N ,C, H, W = self.input_shape
+        grad = dout[:, :, None, None] / ( H * W )   #得到每个像素该分配的值
+        return np.broadcast_to(grad, self.input_shape).copy()   #(N,C,1,1)广播成(N,C,H,W),但是是视图，copy把他变成可写的数组
+
 def naive_conv(x, weight, bias, stride=1, padding=0):
     #四重循环的朴素卷积，用于验证im2col
     N, C, H ,W = x.shape
@@ -302,22 +315,36 @@ class SmallCNN:
         self.relu2 = ReLU()
         self.pool2 = MaxPool2D(2)
 
-        self.flatten = Flatten()
-        self.fc = Linear(16 * 48 * 36, num_classes, rng=rng)
+        self.conv3 = Conv2D(16, 32, 3, padding=1, rng=rng)
+        self.relu3 = ReLU()
+        self.pool3 = MaxPool2D(2)
+
+        self.gap = GlobalAvgPool2D()
+        self.fc = Linear(32, num_classes, rng=rng)
 
     def forward(self, x):
         x = self.conv1.forward(x)
         x = self.relu1.forward(x)
         x = self.pool1.forward(x)
+
         x = self.conv2.forward(x)
         x = self.relu2.forward(x)
         x = self.pool2.forward(x)
-        x = self.flatten.forward(x)
+
+        x = self.conv3.forward(x)
+        x = self.relu3.forward(x)
+        x = self.pool3.forward(x)
+
+        x = self.gap.forward(x)
         return self.fc.forward(x)
 
     def backward(self, dout):
         dx, dw_fc, db_fc = self.fc.backward(dout)
-        dx = self.flatten.backward(dx)
+        dx = self.gap.backward(dx)
+
+        dx = self.pool3.backward(dx)
+        dx = self.relu3.backward(dx)
+        dx, dw_conv3, db_conv3 = self.conv3.backward(dx)
 
         dx = self.pool2.backward(dx)
         dx = self.relu2.backward(dx)
@@ -332,6 +359,8 @@ class SmallCNN:
             "conv1_b": db_conv1,
             "conv2_w": dw_conv2,
             "conv2_b": db_conv2,
+            "conv3_w": dw_conv3,
+            "conv3_b": db_conv3,
             "fc_w": dw_fc,
             "fc_b": db_fc,
         }        
@@ -340,6 +369,7 @@ class SmallCNN:
         return {
             "conv1_w": self.conv1.weight, "conv1_b":self.conv1.bias,
             "conv2_w": self.conv2.weight, "conv2_b":self.conv2.bias,
+            "conv3_w": self.conv3.weight, "conv3_b":self.conv3.bias,
             "fc_w": self.fc.weight, "fc_b": self.fc.bias,
         }
 

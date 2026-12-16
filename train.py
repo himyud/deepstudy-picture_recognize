@@ -7,7 +7,7 @@ matplotlib.use("Agg")   #不弹窗口的后端，必须在import pyplot前面调
 import matplotlib.pyplot as plt
 import numpy as np         
 
-from augment import (make_transform, random_brightness, random_hflip, random_rotation, random_shift)
+from augment import (make_transform, random_brightness, random_hflip)
 from dataset import TeaDataset, iterate_batches
 from layers import SmallCNN, SoftmaxCrossEntropy
 from normalize import load_norm_stats, normalize_batch
@@ -20,9 +20,9 @@ BATCH_SIZE = 16
 LR = 0.003
 MOMENTUM = 0.9       #动量系数
 WEIGHT_DECAY = 1e-4   #L2正则化系数
-EPOCHS = 15
+EPOCHS = 30
 LR_DECAY = 0.5    #每次衰减的倍率
-DECAY_EVERY = 5   #每几轮衰减一次
+DECAY_EVERY = 10   #每几轮衰减一次
 
 def train_one_epoch(model, loss_fn, ds, mean, std, rng, batch_size, optimizer):  
     #loss_fn 是SoftmaxCrossEntropy对象,包含损失层，算loss缓存probs,ds是数据集对象;mean均值,std标准差，两者均为(3,)
@@ -39,6 +39,9 @@ def train_one_epoch(model, loss_fn, ds, mean, std, rng, batch_size, optimizer):
 
         dlogits = loss_fn.backward()   #损失对logits的梯度，(B,7)
         grads = model.backward(dlogits)  #返回字典，键和model.parameters一一对应
+        assert set(grads) == set(model.parameters()), (
+            f"梯度键和参数键不一致: {set(grads) ^ set(model.parameters())}"
+        )      #断言，比较两边的参数，layers里面加了第三层在这里忘加第三层的教训
         optimizer.step(grads)
 
         n = len(labels)   #batch样本数
@@ -169,6 +172,10 @@ def main():
     with np.load(OUT_DIR / "best_model.npz") as best:
         for name, param in model.parameters().items():
             param[...] = best[name]  #省略号索引表示整个数组赋值，拷贝
+
+    train_clean = TeaDataset("train", cache_dir=CACHE_DIR, transform=None)
+    train_clean_loss, train_clean_acc = evaluate(model, loss_fn, train_clean, mean, std)
+    print("clean train loss/acc:", train_clean_loss, train_clean_acc)
 
     y_true, y_pred = collect_predictions(model, val_ds, mean, std)
     cm = confusion_matrix(y_true, y_pred, NUM_CLASSES)

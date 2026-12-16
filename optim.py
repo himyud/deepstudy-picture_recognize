@@ -26,5 +26,5 @@ class SGD:
             else:
                 param -= self.lr * grad
 
-    def decay_lr(self, factor):    #学习率修正
+    def decay_lr(self, factor):    #学习率衰减
         self.lr *= factor
