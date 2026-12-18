@@ -15,7 +15,7 @@ def random_brightness(image, rng, max_delta=0.1):  #第三个参数限制最大�
     out = np.clip(np.round(out), 0, 255) #clip把范围控制好，限制在0-255
     return out.astype(np.uint8)  #转换uint8
 
-def random_shift(image, rng, max_shift=4):
+def random_shift(image, rng, max_shift=2):
     #随机平移，用白色填充移出来的边
     H, W = image.shape[:2]  #shape[:2]是切片,取前两维(H,W)
     pad = max_shift

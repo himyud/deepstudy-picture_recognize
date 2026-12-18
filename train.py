@@ -7,7 +7,7 @@ matplotlib.use("Agg")   #不弹窗口的后端，必须在import pyplot前面调
 import matplotlib.pyplot as plt
 import numpy as np         
 
-from augment import (make_transform, random_brightness, random_hflip)
+from augment import (make_transform, random_brightness, random_hflip, random_rotation, random_shift)
 from dataset import TeaDataset, iterate_batches
 from layers import SmallCNN, SoftmaxCrossEntropy
 from normalize import load_norm_stats, normalize_batch
@@ -20,9 +20,10 @@ BATCH_SIZE = 16
 LR = 0.003
 MOMENTUM = 0.9       #动量系数
 WEIGHT_DECAY = 1e-4   #L2正则化系数
-EPOCHS = 30
+EPOCHS = 45
 LR_DECAY = 0.5    #每次衰减的倍率
 DECAY_EVERY = 10   #每几轮衰减一次
+DECAY_UNTIL = 20
 
 def train_one_epoch(model, loss_fn, ds, mean, std, rng, batch_size, optimizer):  
     #loss_fn 是SoftmaxCrossEntropy对象,包含损失层，算loss缓存probs,ds是数据集对象;mean均值,std标准差，两者均为(3,)
@@ -58,7 +59,7 @@ def evaluate(model, loss_fn, ds, mean, std, batch_size=32):
 
     for images, labels in iterate_batches(ds, batch_size=batch_size, shuffle=False):
         x = normalize_batch(images, mean, std)  #标准化+转NCHW+转C连续
-        logits = model.forward(x)
+        logits = model.forward(x, training=False)  #关闭dropout
         loss = loss_fn.forward(logits, labels)
 
         n = len(labels)
@@ -99,7 +100,7 @@ def collect_predictions(model, ds, mean, std, batch_size=32):  #收集样本的�
 
     for images, labels in iterate_batches(ds, batch_size=batch_size, shuffle=False):   #shuffle = False保证顺序固定
         x = normalize_batch(images, mean, std)
-        pred = model.forward(x).argmax(axis=1)   #取每行最大logit作为预测
+        pred = model.forward(x, training=False).argmax(axis=1)   #取每行最大logit作为预测
 
         y_true.append(labels)
         y_pred.append(pred)
@@ -123,6 +124,7 @@ def main():
 
     model = SmallCNN(num_classes=NUM_CLASSES, rng=np.random.default_rng(0))  
     loss_fn = SoftmaxCrossEntropy()   #损失层
+    eval_loss_fn = SoftmaxCrossEntropy()  
     rng = np.random.default_rng(0)    #打乱batch顺序，和模型初始化，增强的随机是独立的
 
     history = {"train_loss": [], "train_acc": [],
@@ -138,7 +140,7 @@ def main():
 
     for epoch in range(1, EPOCHS + 1):
         train_loss, train_acc = train_one_epoch(model, loss_fn, train_ds, mean, std, rng, BATCH_SIZE, optimizer)
-        val_loss, val_acc = evaluate(model, loss_fn, val_ds, mean, std)
+        val_loss, val_acc = evaluate(model, eval_loss_fn, val_ds, mean, std)
 
         history["train_loss"].append(train_loss)
         history["train_acc"].append(train_acc)
@@ -164,7 +166,7 @@ def main():
 
         np.savez(OUT_DIR / "history.npz", **history)
 
-        if epoch % DECAY_EVERY == 0:
+        if epoch % DECAY_EVERY == 0 and epoch <= DECAY_UNTIL:
             optimizer.decay_lr(LR_DECAY)
 
     plot_curves(history, OUT_DIR / "curves.png")   
@@ -174,7 +176,7 @@ def main():
             param[...] = best[name]  #省略号索引表示整个数组赋值，拷贝
 
     train_clean = TeaDataset("train", cache_dir=CACHE_DIR, transform=None)
-    train_clean_loss, train_clean_acc = evaluate(model, loss_fn, train_clean, mean, std)
+    train_clean_loss, train_clean_acc = evaluate(model, eval_loss_fn, train_clean, mean, std)
     print("clean train loss/acc:", train_clean_loss, train_clean_acc)
 
     y_true, y_pred = collect_predictions(model, val_ds, mean, std)

@@ -114,6 +114,26 @@ class ReLU:
     def backward(self, dout):
         return dout * self.mask   #ReLU的导数是>0时是1， <=0为0
 
+class Dropout:
+    def __init__(self, p=0.5, rng=None):
+        self.p = p
+        self.rng = rng if rng is not None else np.random.default_rng()
+        self.mask = None
+
+    def forward(self, x, training=True):
+        if (not training) or self.p <= 0:
+            self.mask = None
+            return x
+
+        keep = (self.rng.random(x.shape) >= self.p).astype(x.dtype)
+        self.mask = keep / np.float32(1.0 - self.p)
+        return x * self.mask
+
+    def backward(self, dout):
+        if self.mask is None:
+            return dout
+        return dout * self.mask
+
 class MaxPool2D:
     def __init__(self, kernel_size=2, stride=None):  #默认2*2池化
         self.kernel_size = kernel_size
@@ -190,6 +210,33 @@ class GlobalAvgPool2D:
         grad = dout[:, :, None, None] / ( H * W )   #得到每个像素该分配的值
         return np.broadcast_to(grad, self.input_shape).copy()   #(N,C,1,1)广播成(N,C,H,W),但是是视图，copy把他变成可写的数组
 
+class GlobalMaxPool2D:    #相比GAP而言更能体现特征
+    def __init__(self):
+        self.input_shape = None
+        self.argmax = None
+
+    def forward(self, x):
+        N, C, H, W = x.shape
+        flat = x.reshape(N, C, H * W)
+
+        self.argmax = flat.argmax(axis=2)
+        self.input_shape = x.shape
+
+        return flat.max(axis=2)
+
+    def backward(self, dout):  #dout是(N, C)
+        N, C, H, W = self.input_shape
+        flat_grad = np.zeros((N, C, H * W), dtype=dout.dtype)
+
+        np.put_along_axis(
+            flat_grad,
+            self.argmax[:, :, None],  #
+            dout[:, :, None],
+            axis=2,
+        )
+
+        return flat_grad.reshape(N, C, H, W)
+    
 def naive_conv(x, weight, bias, stride=1, padding=0):
     #四重循环的朴素卷积，用于验证im2col
     N, C, H ,W = x.shape
@@ -277,9 +324,15 @@ class Linear:
 
 class SoftmaxCrossEntropy:   
     #交叉熵损失L = -log p_y = -z_y + log(Σ_j exp(z_j))
-    def __init__(self):
+    def __init__(self, class_weights=None):     #长度为类别数的数组，带权重,传了之后调用加权版本交叉熵，不传就用普通的
+        if class_weights is None:
+            self.class_weights = None
+        else:
+            self.class_weights = np.asarray(class_weights, dtype=np.float32)
+
         self.probs = None
         self.labels = None
+        self.sample_weights = None
 
     def forward(self, logits, labels):  #logits:最后一层的原始输出 (N,C),C是类别数, labels是(N,)的整数类别标签
         shifted = logits - logits.max(axis=1, keepdims=True)  #减去每行的最大值,防止出现inf,让最大logit变成0，keepdims参数用于让最大值保持(N,1)形状
@@ -287,19 +340,27 @@ class SoftmaxCrossEntropy:
         probs = exp / exp.sum(axis=1, keepdims=True)  #每行除以该行的和，得到概率
 
         n = logits.shape[0]  #这里取出的是batch的样本个数
-        loss = -np.log(probs[np.arange(n), labels] + 1e-12).mean()   #取负对数，再对batch求平均,加1e-12处理0  
-        #arange用于生成等距序列，这里是生成0 - n-1,给每一个样本一个行号,用于取真实类别的概率
-        #高级索引是用数组或列表当作下标，276的写法会按照这两个位置去配对，返回长度为n的一维数组，是拷贝,改动不影响原本数组
+        true_probs = probs[np.arange(n), labels]
+        log_probs = np.log(true_probs + 1e-12)
+
+        if self.class_weights is None:
+            sample_weights = np.full(n, 1.0 / n, dtype=np.float32)  #介绍一下np.full()
+        else:
+            w = self.class_weights[labels]   #按标签取出类别权重，形状为(N,)
+            sample_weights = w / (w.sum() + 1e-12)  #权重归一化
+
+        loss = -(sample_weights * log_probs).sum()    #加权交叉熵
 
         self.probs = probs
         self.labels = labels
+        self.sample_weights = sample_weights
         return loss
 
     def backward(self):
         n = self.probs.shape[0]  
         dlogits = self.probs.copy()   #复制probs
-        dlogits[np.arange(n), self.labels] -= 1.0    #为什么是减1.0,帮我复习一下交叉熵损失
-        dlogits /= n
+        dlogits[np.arange(n), self.labels] -= 1.0    
+        dlogits *= self.sample_weights[:, None]  #形状变成(n, 1),广播到(n, C)
         return dlogits
 
 class SmallCNN:
@@ -315,14 +376,18 @@ class SmallCNN:
         self.relu2 = ReLU()
         self.pool2 = MaxPool2D(2)
 
-        self.conv3 = Conv2D(16, 32, 3, padding=1, rng=rng)
+        self.conv3 = Conv2D(16, 64, 3, padding=1, rng=rng)
         self.relu3 = ReLU()
         self.pool3 = MaxPool2D(2)
 
         self.gap = GlobalAvgPool2D()
-        self.fc = Linear(32, num_classes, rng=rng)
+        self.gmp = GlobalMaxPool2D()
+        self.fc1 = Linear(128, 64, rng=rng)
+        self.relu4 = ReLU()
+        self.dropout = Dropout(p=0.2, rng=rng)
+        self.fc2 = Linear(64, num_classes, rng=rng)
 
-    def forward(self, x):
+    def forward(self, x, training=True):
         x = self.conv1.forward(x)
         x = self.relu1.forward(x)
         x = self.pool1.forward(x)
@@ -335,12 +400,24 @@ class SmallCNN:
         x = self.relu3.forward(x)
         x = self.pool3.forward(x)
 
-        x = self.gap.forward(x)
-        return self.fc.forward(x)
+        avg = self.gap.forward(x)
+        mx = self.gmp.forward(x)
+        x = np.concatenate([avg, mx], axis=1)
+
+        x = self.fc1.forward(x)
+        x = self.relu4.forward(x)
+        x = self.dropout.forward(x, training)
+        return self.fc2.forward(x)
 
     def backward(self, dout):
-        dx, dw_fc, db_fc = self.fc.backward(dout)
-        dx = self.gap.backward(dx)
+        dx, dw_fc2, db_fc2 = self.fc2.backward(dout)
+        dx = self.dropout.backward(dx)
+        dx = self.relu4.backward(dx)
+        dx, dw_fc1, db_fc1 = self.fc1.backward(dx)
+
+        d_avg = dx[:, :64]
+        d_max = dx[:, 64:]
+        dx = self.gap.backward(d_avg) + self.gmp.backward(d_max)
 
         dx = self.pool3.backward(dx)
         dx = self.relu3.backward(dx)
@@ -355,14 +432,11 @@ class SmallCNN:
         dx, dw_conv1, db_conv1 = self.conv1.backward(dx)
 
         return {
-            "conv1_w" : dw_conv1,
-            "conv1_b": db_conv1,
-            "conv2_w": dw_conv2,
-            "conv2_b": db_conv2,
-            "conv3_w": dw_conv3,
-            "conv3_b": db_conv3,
-            "fc_w": dw_fc,
-            "fc_b": db_fc,
+            "conv1_w" : dw_conv1, "conv1_b": db_conv1,
+            "conv2_w": dw_conv2, "conv2_b": db_conv2,
+            "conv3_w": dw_conv3, "conv3_b": db_conv3,
+            "fc1_w": dw_fc1, "fc1_b": db_fc1,
+            "fc2_w": dw_fc2, "fc2_b": db_fc2,
         }        
 
     def parameters(self):
@@ -370,7 +444,8 @@ class SmallCNN:
             "conv1_w": self.conv1.weight, "conv1_b":self.conv1.bias,
             "conv2_w": self.conv2.weight, "conv2_b":self.conv2.bias,
             "conv3_w": self.conv3.weight, "conv3_b":self.conv3.bias,
-            "fc_w": self.fc.weight, "fc_b": self.fc.bias,
+            "fc1_w": self.fc1.weight, "fc1_b": self.fc1.bias,
+            "fc2_w": self.fc2.weight, "fc2_b": self.fc2.bias,
         }
 
 if __name__ == "__main__":
